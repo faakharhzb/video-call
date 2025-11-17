@@ -1,6 +1,5 @@
 import threading
 import socket
-import pickle
 import pygame as pg
 
 
@@ -15,7 +14,7 @@ class Server:
         self.images = {}
 
         self.running = True
-        self.frame = None
+        self.frame = pg.Surface((640, 480))
         self.clients = []
 
     def get(self, conn: socket.socket) -> None:
@@ -23,10 +22,23 @@ class Server:
         conn.settimeout(1)
 
         try:
-            data = conn.recv(4096)
-            if len(data):
-                data = pickle.loads(data)
-                self.frame = pg.surfarray.make_surface(data)
+            size = b""
+            while not len(size) < 4:
+                chunk = conn.recv(4)
+                size += chunk
+
+            size = int.from_bytes(size, "big")
+            print(size)
+
+            data = b""
+            while len(data) < size:
+                chunk = conn.recv(min(1024 * 16, (size - len(data))))
+                data += chunk
+
+            if size == (640 * 480) * 3:
+                self.frame = pg.image.frombytes(data, (640, 480), "RGB")
+            else:
+                pass
         except socket.timeout:
             pass
         except (ConnectionAbortedError, ConnectionResetError):
@@ -37,62 +49,55 @@ class Server:
         conn.settimeout(1)
 
         try:
-            data = pickle.dumps(pg.surfarray.array3d(self.frame))
+            data = pg.image.tobytes(self.frame, "RGB")
             for i in self.clients:
                 if i != conn:
-                    i.send(data)
+                    i.sendall(data)
         except socket.timeout:
             pass
         except (ConnectionAbortedError, ConnectionResetError):
             self.running = False
 
-    def handle_client(self, conn: socket.socket) -> None:
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, True)
-        conn.settimeout(1)
-        while self.running:
-            try:
-                data = conn.recv(4096)
-                if data:
-                    frame = pickle.loads(data)
-                    self.frame = pg.surfarray.make_surface(frame)
-
-                    # Broadcast to all other clients
-                    broadcast = pickle.dumps(pg.surfarray.array3d(self.frame))
-                    for client in self.clients:
-                        if client != conn:
-                            try:
-                                client.send(broadcast)
-                            except (socket.timeout, ConnectionResetError):
-                                self.clients.remove(client)
-
-            except (socket.timeout, ConnectionResetError):
-                self.clients.remove(conn)
-                break
-
     def set_socket(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, True)
             s.bind((self.host, self.port))
-            s.listen()
+            s.listen(2)
+
+            conn1, addr1 = s.accept()
+            self.clients.append(conn1)
+            print("New connection: ", addr1)
+            conn1.sendall(b"sender")
+
+            conn2, addr2 = s.accept()
+            self.clients.append(conn2)
+            print("New connection: ", addr2)
+            conn2.sendall(b"reciever")
 
             while self.running:
                 try:
-                    conn, addr = s.accept()
-                    self.clients.append(conn)
-                    print("new connection:", addr)
                     threading.Thread(
-                        target=self.handle_client, args=(conn,), daemon=True
+                        target=self.get, args=(conn1,), daemon=True
                     ).start()
+                    self.send(conn2)
                 except socket.timeout:
                     continue
+                except KeyboardInterrupt:
+                    self.running = False
 
     def run(self) -> None:
         threading.Thread(target=self.set_socket).start()
         while self.running:
+            for event in pg.event.get():
+                if event.type == pg.QUIT:
+                    self.running = False
             self.dt = self.clock.tick(60) / 1000
 
         pg.quit()
         raise SystemExit
+
+        for i in self.clients:
+            i.close()
 
 
 if __name__ == "__main__":

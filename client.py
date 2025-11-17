@@ -28,9 +28,9 @@ class Client:
 
         self.dt = 1
         self.running = True
+        self.role = ""
 
-        self.frame = None
-        self.frame2 = None
+        self.frame = pg.Surface((640, 480))
 
     def get_frame(self) -> None:
         self.frame = self.camera.get_image()
@@ -39,32 +39,56 @@ class Client:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, True)
             s.connect((self.host, self.port))
+            self.role = s.recv(4096).decode()
+            print(self.role)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, True)
             s.settimeout(1)
             print("connected", s)
-            while True:
-                self.send(s)
-                self.get(s)
-                time.sleep(0.01)
+            while self.running:
+                try:
+                    if self.role == "sender":
+                        self.send(s)
+                    elif self.role == "reciever":
+                        self.get(s)
+                    time.sleep(0.01)
+                except KeyboardInterrupt:
+                    self.running = False
 
-    def get(self, s: socket.socket) -> None:
+    def get(self, conn: socket.socket) -> None:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, True)
+        conn.settimeout(1)
+
         try:
-            data = s.recv(4096)
-            if len(data):
-                data = pickle.loads(data)
+            size = b""
+            while not len(size) < 4:
+                chunk = conn.recv(4)
+                size += chunk
 
-                if isinstance(self, "camera"):
-                    self.frame2 = pg.surfarray.make_surface(data)
-                else:
-                    self.frame = pg.surfarray.make_surface(data)
+            size = int.from_bytes(size, "big")
+            print(size)
 
+            data = b""
+            while len(data) < size:
+                chunk = conn.recv(min(1024 * 16, (size - len(data))))
+                data += chunk
+
+            if size == (640 * 480) * 3:
+                self.frame = pg.image.frombytes(data, (640, 480), "RGB")
+            else:
+                pass
         except socket.timeout:
             pass
+        except (ConnectionAbortedError, ConnectionResetError):
+            self.running = False
 
     def send(self, s: socket.socket) -> None:
         try:
-            data = pickle.dumps(pg.surfarray.array3d(self.frame))
-            s.send(data)
+            data = pg.image.tobytes(self.frame, "RGB")
+            size = len(data).to_bytes(4, byteorder="big")
+            print(len(data))
+
+            s.sendall(size)
+            s.sendall(data)
         except socket.timeout:
             pass
 
@@ -84,8 +108,6 @@ class Client:
                 pass
 
             self.screen.blit(self.frame)
-            if self.frame2 is not None:
-                self.screen.blit(self.frame2, (320, 0))
 
             self.dt = self.clock.tick(60) / 1000
             self.window.flip()
